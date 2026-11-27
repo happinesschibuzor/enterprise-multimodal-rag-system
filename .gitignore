@@ -1,0 +1,46 @@
+
+# SQLite database and runtime files
+data/enterprise_rag.sqlite3
+data/enterprise_rag.sqlite3-shm
+data/enterprise_rag.sqlite3-wal
+
+# Local secrets
+.env
+.env.*
+!.env.example
+**/.streamlit/secrets.toml
+
+# Python environments and generated files
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Local caches and logs
+.deepeval/
+.logfire/
+*.log
+*.jsonl
+
+# Processed ingestion data
+processed_data/
+
+# Large source datasets
+DATA/noisy_data/
+DATA/true_data/
+
+# Local vector database
+storage/
+qdrant_storage/
+
+# IDE
+.vscode/
+
+/DATA/
+/processed_data/

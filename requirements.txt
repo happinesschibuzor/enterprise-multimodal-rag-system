@@ -1,0 +1,55 @@
+# ==============================================================================
+# ENTERPRISE AGENTIC RAG - REQUIREMENTS
+# Local / No GCP
+# OpenAI Embeddings + Qdrant
+# ==============================================================================
+
+# --- CORE API & WEB FRAMEWORK ---
+fastapi                     # High-performance web framework for the API
+uvicorn[standard]           # ASGI server for running the FastAPI app
+python-dotenv               # Load configuration from .env files
+requests                    # HTTP library for API calls
+streamlit                   # Frontend dashboard for the chat interface
+numpy                       # Numerical processing
+pytz                        # Timezone handling
+nest-asyncio                # Support for nested async loops
+
+# --- OPENAI EMBEDDINGS ---
+langchain-openai            # LangChain integration for OpenAI models and embeddings
+
+# --- VECTOR DB & RETRIEVAL ---
+qdrant-client               # Vector database for semantic search
+flashrank                   # Fast local cross-encoder for semantic reranking
+
+# --- LANGCHAIN & AGENTIC ORCHESTRATION ---
+langchain                   # Core LLM orchestration
+langgraph                   # State-machine logic for cyclic agent flows
+langchain-community         # Community-contributed tools and loaders
+pydantic>=2.0.0             # Data validation and settings management
+
+# --- DATA INGESTION & DOCUMENT PARSING ---
+unstructured                # Document partitioning and parsing
+python-pptx                 # PowerPoint file parser
+python-docx                 # Word document parser
+pypdf                       # Local PDF text extraction
+beautifulsoup4              # HTML text extraction
+pdfplumber                  # Fallback PDF parser for complex/scanned PDFs
+
+# --- OBSERVABILITY & DISTRIBUTED TRACING ---
+langsmith                   # LangChain/LangGraph tracing and observability
+logfire[fastapi,requests]   # Pydantic Logfire instrumentation
+loguru                      # Enhanced Python logging
+
+# --- LLM GATEWAY ---
+langchain-litellm           # LangChain chat models with LiteLLM provider routing
+langgraph-checkpoint-sqlite # SQLite-backed LangGraph checkpoint persistence
+tiktoken                    # Token budgeting for model context
+
+# --- EVALUATION (EVALS) ---
+ragas                       # RAG evaluation metrics
+deepeval                    # LLM/RAG evaluation framework
+langfuse
+openevals                   # Production monitoring and tracing
+
+# --- EMBEDDINGS / RERANKING ---
+sentence-transformers       # Local models used by FlashRank reranking
