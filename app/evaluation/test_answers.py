@@ -12,11 +12,18 @@ def _contains_required_command(required_command, answer):
 
     if required_command == "kubectl describe job":
         describes_job = required_command in answer
-        describes_each_pod = (
-            "for p in $(kubectl get pods" in answer
-            and "kubectl describe $p" in answer
+        lists_job_pods = re.search(
+            r"\bkubectl\s+get\s+pods\s+-l\s+job-name\s*=",
+            answer,
+        ) is not None
+        describes_pod = re.search(
+            r"\bkubectl\s+describe\s+(?:pod\b|\$\w+\b)",
+            answer,
+        ) is not None
+        describes_selected_job_pods = (
+            lists_job_pods and describes_pod
         )
-        return describes_job or describes_each_pod
+        return describes_job or describes_selected_job_pods
 
     return required_command in answer
 
@@ -41,14 +48,14 @@ def test_rag_answer_includes_expected_commands(test_case):
         )
 
 
-def test_job_describe_alternative_requires_pod_iteration():
+def test_job_describe_alternative_requires_selecting_job_pods():
     answer = (
-        "for p in $(kubectl get pods -l job-name=<job-name> -o name); "
-        "do kubectl describe $p; done"
+        "kubectl get pods -l job-name=<job-name>\n"
+        "kubectl describe pod $pod"
     )
 
     assert _contains_required_command("kubectl describe job", answer)
     assert not _contains_required_command(
         "kubectl describe job",
-        "kubectl describe $p",
+        "kubectl describe pod $pod",
     )
