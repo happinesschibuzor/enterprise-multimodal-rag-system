@@ -53,3 +53,6 @@ openevals                   # Production monitoring and tracing
 
 # --- EMBEDDINGS / RERANKING ---
 sentence-transformers       # Local models used by FlashRank reranking
+
+# Test cases
+pytest

@@ -1,0 +1,216 @@
+name: deploy
+
+# Deploy the Enterprise Agentic RAG application in gated stages:
+#   1. test            - run the repository's pytest suites against the real RAG agent
+#   2. evaluate        - run correctness/groundedness evaluation cases
+#   3. build-and-push  - build and push the shared API/UI image to Amazon ECR
+#   4. deploy          - run the FastAPI and Streamlit containers on EC2
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-north-1
+  ECR_REPOSITORY: enterprise-rag
+  API_CONTAINER_NAME: enterprise-rag-api
+  UI_CONTAINER_NAME: enterprise-rag-ui
+  API_PORT: 8000
+  UI_PORT: 8501
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Write .env from secret
+        run: printf '%s' "${{ secrets.APP_ENV_FILE }}" > .env
+
+      - name: Install CPU-only PyTorch
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            --constraint constraints.txt torch
+
+      - name: Install dependencies
+        run: python -m pip install --constraint constraints.txt -r requirements.txt
+
+      - name: Run test suites
+        run: python -m pytest test/ app/evaluation/test_answers.py -v
+
+  evaluate:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Write .env from secret
+        run: printf '%s' "${{ secrets.APP_ENV_FILE }}" > .env
+
+      - name: Install CPU-only PyTorch
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu \
+            --constraint constraints.txt torch
+
+      - name: Install dependencies
+        run: python -m pip install --constraint constraints.txt -r requirements.txt
+
+      - name: Run RAG answer evaluation
+        run: python -m pytest app/evaluation/test_answers.py -v
+
+      - name: Run LangSmith evaluation
+        run: python -c "from app.evaluation.evals import run_evaluation; run_evaluation()"
+
+  build-and-push:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        id: build
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY"
+          docker build -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
+          echo "image=$IMAGE:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy FastAPI and Streamlit over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          ENV_FILE_CONTENT: ${{ secrets.APP_ENV_FILE }}
+          API_CONTAINER_NAME: ${{ env.API_CONTAINER_NAME }}
+          UI_CONTAINER_NAME: ${{ env.UI_CONTAINER_NAME }}
+          API_PORT: ${{ env.API_PORT }}
+          UI_PORT: ${{ env.UI_PORT }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: IMAGE,AWS_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,ENV_FILE_CONTENT,API_CONTAINER_NAME,UI_CONTAINER_NAME,API_PORT,UI_PORT
+          script: |
+            set -euo pipefail
+
+            if ! command -v docker >/dev/null 2>&1; then
+              echo "==> Installing Docker"
+              sudo apt-get update -y
+              sudo apt-get install -y docker.io curl
+              sudo systemctl enable --now docker
+            fi
+
+            if ! command -v aws >/dev/null 2>&1; then
+              echo "==> Installing AWS CLI v2"
+              sudo apt-get update -y
+              sudo apt-get install -y curl unzip
+              curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "/tmp/awscliv2.zip"
+              unzip -q -o /tmp/awscliv2.zip -d /tmp
+              sudo /tmp/aws/install
+              rm -rf /tmp/awscliv2.zip /tmp/aws
+            fi
+
+            echo "==> Writing runtime .env"
+            printf '%s' "$ENV_FILE_CONTENT" > "$HOME/.env"
+            chmod 600 "$HOME/.env"
+
+            echo "==> Logging in to ECR"
+            REGISTRY=$(echo "$IMAGE" | cut -d'/' -f1)
+            aws ecr get-login-password --region "$AWS_REGION" \
+              | sudo docker login --username AWS --password-stdin "$REGISTRY"
+
+            echo "==> Pulling image: $IMAGE"
+            sudo docker pull "$IMAGE"
+
+            echo "==> Preparing Docker network and persistent data volume"
+            sudo docker network inspect enterprise-rag-network >/dev/null 2>&1 \
+              || sudo docker network create enterprise-rag-network
+            sudo docker volume inspect enterprise-rag-data >/dev/null 2>&1 \
+              || sudo docker volume create enterprise-rag-data
+
+            echo "==> Restarting containers"
+            sudo docker stop "$UI_CONTAINER_NAME" "$API_CONTAINER_NAME" 2>/dev/null || true
+            sudo docker rm "$UI_CONTAINER_NAME" "$API_CONTAINER_NAME" 2>/dev/null || true
+
+            sudo docker run -d \
+              --name "$API_CONTAINER_NAME" \
+              --restart unless-stopped \
+              --network enterprise-rag-network \
+              -p "127.0.0.1:${API_PORT}:${API_PORT}" \
+              --env-file "$HOME/.env" \
+              -e SQLITE_DB_PATH=/app/data/enterprise_rag.sqlite3 \
+              -v enterprise-rag-data:/app/data \
+              "$IMAGE"
+
+            sudo docker run -d \
+              --name "$UI_CONTAINER_NAME" \
+              --restart unless-stopped \
+              --network enterprise-rag-network \
+              -p "0.0.0.0:${UI_PORT}:${UI_PORT}" \
+              --env-file "$HOME/.env" \
+              -e BACKEND_URL="http://${API_CONTAINER_NAME}:${API_PORT}" \
+              --workdir /app/app/UI \
+              "$IMAGE" \
+              streamlit run chat_ui.py \
+              --server.address=0.0.0.0 \
+              --server.port="$UI_PORT" \
+              --server.headless=true
+
+            echo "==> Cleaning up old images"
+            sudo docker image prune -f
+
+            echo "==> Health checks"
+            for i in $(seq 1 20); do
+              if curl -fsS "http://127.0.0.1:${API_PORT}/" >/dev/null 2>&1 \
+                && curl -fsS "http://127.0.0.1:${UI_PORT}/_stcore/health" >/dev/null 2>&1; then
+                echo "Deployed OK: $IMAGE"
+                exit 0
+              fi
+              sleep 3
+            done
+            echo "Health check failed after 60s"
+            sudo docker logs --tail 100 "$API_CONTAINER_NAME" || true
+            sudo docker logs --tail 100 "$UI_CONTAINER_NAME" || true
+            exit 1
