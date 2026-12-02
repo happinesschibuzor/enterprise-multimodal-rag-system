@@ -10,6 +10,11 @@ def _contains_required_command(required_command, answer):
     if required_command == "kubectl get jobs":
         return re.search(r"\bkubectl\s+get\s+jobs?\b", answer) is not None
 
+    if required_command == "kubectl get job":
+        gets_job = re.search(r"\bkubectl\s+get\s+jobs?\b", answer) is not None
+        describes_job = "kubectl describe job" in answer
+        return gets_job or describes_job
+
     if required_command == "kubectl describe job":
         describes_job = required_command in answer
         lists_job_pods = re.search(
@@ -58,4 +63,15 @@ def test_job_describe_alternative_requires_selecting_job_pods():
     assert not _contains_required_command(
         "kubectl describe job",
         "kubectl describe pod $pod",
+    )
+
+
+def test_job_describe_satisfies_job_status_check():
+    assert _contains_required_command(
+        "kubectl get job",
+        "kubectl describe job failed-job",
+    )
+    assert not _contains_required_command(
+        "kubectl get job",
+        "kubectl get pods -l job-name=failed-job",
     )
