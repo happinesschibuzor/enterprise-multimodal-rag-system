@@ -27,3 +27,8 @@ app/test/
 *.sqlite3*
 *.db
 *.log
+
+.vscode/
+.idea/
+Dockerfile
+docker-compose.yml

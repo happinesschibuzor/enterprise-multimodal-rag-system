@@ -11,11 +11,10 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(override=True)
 
-logfire.configure(
-    token=os.getenv("LOGFIRE_TOKEN")
-)
+
+logfire.configure(send_to_logfire=False)
 
 
 # =======================================================

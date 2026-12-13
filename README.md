@@ -3,7 +3,7 @@
 An agentic retrieval-augmented generation application with a Streamlit chat
 interface and a FastAPI backend. It uses LangGraph to decide whether to answer
 from conversation history or retrieve documentation, Qdrant for vector search,
-FlashRank for reranking, and a LiteLLM router for language-model calls.
+FlashRank for reranking, and the LiteLLM proxy for language-model calls.
 
 ## Features
 
@@ -28,7 +28,8 @@ Browser
   -> LangGraph planner
        -> conversation-only response
        -> embeddings -> Qdrant search -> FlashRank reranking
-  -> Response generation and output policy check
+  -> LiteLLM proxy (rag-primary) -> Groq / configured fallbacks
+  -> Output policy check
   -> SQLite conversation checkpoint
 ```
 
@@ -62,8 +63,9 @@ constraints.txt           CPU-only PyTorch version constraint
 
 - Python 3.11 for local development. The Docker image uses `python:3.11-slim`.
 - A reachable Qdrant instance and its endpoint and API key.
-- Both an OpenAI API key and a Groq API key. The configured model router
-  requires credentials for both its primary and fallback deployments.
+- An OpenAI API key for embeddings and proxy fallback models, plus a Groq API
+  key for the proxy's primary model.
+- A LiteLLM master key for application requests to the proxy.
 - Docker Desktop with Docker Compose v2 if using containers.
 - A terminal. Commands below use Windows PowerShell; adapt paths and activation
   commands for other shells.
@@ -83,7 +85,7 @@ The packages in [`requirements.txt`](requirements.txt) are:
 | Agent orchestration | `langchain`, `langgraph`, `langchain-community`, `pydantic>=2.0.0` |
 | Document ingestion | `unstructured`, `python-pptx`, `python-docx`, `pypdf`, `beautifulsoup4`, `pdfplumber` |
 | Observability | `langsmith`, `logfire[fastapi,requests]`, `loguru` |
-| LLM gateway and memory | `langchain-litellm`, `langgraph-checkpoint-sqlite`, `tiktoken` |
+| LLM gateway and memory | `langchain-openai`, `langgraph-checkpoint-sqlite`, `tiktoken` |
 | Evaluation | `ragas`, `deepeval`, `langfuse`, `openevals` |
 | Local embedding fallback | `sentence-transformers` |
 
@@ -98,9 +100,16 @@ Create a `.env` file in the project root. Do not commit it or put real
 credentials in source control.
 
 ```dotenv
-# Required for the configured LLM router
+# Required for embeddings and the proxy's OpenAI fallback models
 OPENAI_API_KEY=replace_with_openai_api_key
+# Required by the LiteLLM proxy's primary model
 GROQ_API_KEY=replace_with_groq_api_key
+
+# Required for application requests to the LiteLLM proxy and its dashboard
+LITELLM_MASTER_KEY=replace_with_a_long_random_key
+LITELLM_DB_PASSWORD=replace_with_a_url_safe_password
+# Optional; defaults to litellm
+LITELLM_DB_USER=litellm
 
 # Required for Qdrant
 QUADRANT_CLUSTER=https://your-qdrant-host
@@ -128,8 +137,12 @@ spells them `QUADRANT_CLUSTER` and `QUADRANT_API_KEY`.
 
 | Variable | Required? | Purpose |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | Yes | OpenAI model fallback and OpenAI embedding probe. |
-| `GROQ_API_KEY` | Yes | Primary RAG model provider. |
+| `OPENAI_API_KEY` | Yes | OpenAI embeddings and proxy fallback models. |
+| `GROQ_API_KEY` | Yes for the proxy | Primary RAG model provider; used by LiteLLM, not the application client. |
+| `LITELLM_MASTER_KEY` | Yes | Authenticates application requests to the LiteLLM proxy and dashboard. |
+| `LITELLM_API_BASE` | No | LiteLLM URL; defaults to `http://127.0.0.1:4000` locally. Compose sets `http://litellm:4000`. |
+| `LITELLM_DB_PASSWORD` | Required for the Compose proxy | Password for LiteLLM's PostgreSQL database; use URL-safe characters. |
+| `LITELLM_DB_USER` | No | PostgreSQL user for LiteLLM; defaults to `litellm`. |
 | `QUADRANT_CLUSTER` | Yes | Qdrant service URL. |
 | `QUADRANT_API_KEY` | Yes | Qdrant authentication. |
 | `LOGFIRE_TOKEN` | No | Remote Logfire tracing; tracing can run locally without it. |
@@ -202,6 +215,25 @@ python -m streamlit run app\UI\chat_ui.py
 Open `http://localhost:8501`. The local UI defaults to the API at
 `http://127.0.0.1:8000`; set `BACKEND_URL` in `.env` to override it.
 
+### View the LiteLLM dashboard
+
+The root [`litellm_config.yaml`](litellm_config.yaml) configures the LiteLLM
+proxy with the same model deployments and fallbacks used by the application. Set
+`GROQ_API_KEY`, `OPENAI_API_KEY`, `LITELLM_MASTER_KEY`, and
+`LITELLM_DB_PASSWORD` in `.env`, then start the proxy and its database from the
+project root:
+
+```powershell
+docker compose up --build litellm
+```
+
+Open `http://localhost:4000/ui` and sign in with `LITELLM_MASTER_KEY`. The
+application sends its `rag-primary` and `rag-judge` requests through this
+proxy, so they appear in its logs and spend data. Compose configures the API
+container to use `http://litellm:4000`; when running the API directly on the
+host, the default is `http://127.0.0.1:4000`. The proxy connects to PostgreSQL
+using the internal service name `db`, not `localhost`.
+
 ## Ingest documents
 
 Ingestion parses supported files, splits them into chunks, saves metadata under
@@ -232,12 +264,20 @@ if you want to ingest from Docker.
 
 ## Run with Docker Compose
 
-Docker Compose starts two services from the same image:
+Docker Compose starts the API and UI, plus the LiteLLM proxy and its PostgreSQL
+database:
 
 - `api`: FastAPI on `127.0.0.1:8000`
 - `ui`: Streamlit on `127.0.0.1:8501`
+- `litellm`: LiteLLM proxy and dashboard on `127.0.0.1:4000`
+- `db`: PostgreSQL for LiteLLM spend tracking (internal to the Compose network)
 
-Qdrant must be reachable separately and configured in `.env`.
+Qdrant must be reachable separately and configured in `.env`. Set
+`LITELLM_MASTER_KEY` and `LITELLM_DB_PASSWORD` in `.env` before starting
+Compose. The database password should use URL-safe characters because it is
+embedded in the proxy's database URL. The proxy uses `db` as its database host;
+the host-side `localhost` value in any local `DATABASE_URL` is not used by the
+Compose proxy.
 
 ```powershell
 # Create .env and add your credentials/configuration first.
@@ -245,20 +285,21 @@ docker compose config
 docker compose up --build
 ```
 
-Open the UI at `http://localhost:8501` or the API docs at
-`http://localhost:8000/docs`.
+Open the UI at `http://localhost:8501`, the API docs at
+`http://localhost:8000/docs`, or the LiteLLM dashboard at
+`http://localhost:4000/ui`.
 
 Useful commands:
 
 ```powershell
 docker compose ps
-docker compose logs -f api ui
+docker compose logs -f api ui litellm db
 docker compose down
 ```
 
-Conversation checkpoints persist in the named `rag_data` Docker volume. To
-remove containers and **permanently delete that volume and its saved
-conversations**, use:
+Conversation checkpoints and LiteLLM spend data persist in the named
+`rag_data` and `litellm_db` Docker volumes. To remove containers and
+**permanently delete those volumes and their saved data**, use:
 
 ```powershell
 docker compose down --volumes
@@ -310,7 +351,10 @@ guardrails, response generation, and static responses.
 - **Qdrant connection or empty retrieval:** Check `QUADRANT_CLUSTER`,
   `QUADRANT_API_KEY`, network access, and that documents have been ingested into
   the `enterprise_rag` collection.
-- **Missing model credentials:** Set both `OPENAI_API_KEY` and `GROQ_API_KEY`.
+- **LiteLLM request failed:** Confirm the proxy is running, `LITELLM_MASTER_KEY`
+  matches its configured key, and the app's `LITELLM_API_BASE` reaches it.
+- **Missing provider credentials:** Set `OPENAI_API_KEY` for embeddings and
+  fallback models, and `GROQ_API_KEY` for the proxy's primary deployment.
 - **Docker hash mismatch:** Treat a package hash mismatch as an installation
   integrity failure. Retry using a trusted package index/network and inspect
   the failing package; do not disable hash verification to bypass it.

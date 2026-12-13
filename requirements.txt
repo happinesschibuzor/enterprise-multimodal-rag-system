@@ -41,7 +41,6 @@ logfire[fastapi,requests]   # Pydantic Logfire instrumentation
 loguru                      # Enhanced Python logging
 
 # --- LLM GATEWAY ---
-langchain-litellm           # LangChain chat models with LiteLLM provider routing
 langgraph-checkpoint-sqlite # SQLite-backed LangGraph checkpoint persistence
 tiktoken                    # Token budgeting for model context
 

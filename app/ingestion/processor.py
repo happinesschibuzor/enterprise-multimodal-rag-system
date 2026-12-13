@@ -23,6 +23,7 @@ PROCESSED_DATA_DIR = "processed_data"
 qdrant_client = QdrantClient(
     url=settings.QUADRANT_URL,
     api_key=settings.QUADRANT_API_KEY,
+    check_compatibility=False
 )
 
 

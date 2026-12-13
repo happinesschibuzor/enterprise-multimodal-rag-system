@@ -4,8 +4,7 @@ from packaging.requirements import Requirement
 packages = [
     "pydantic",
     "langchain-core",
-    "langchain-litellm",
-    "litellm",
+    "langchain-openai",
     "openevals",
     "langsmith",
 ]

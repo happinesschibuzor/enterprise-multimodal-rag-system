@@ -1,5 +1,5 @@
 
-"""LangChain-LiteLLM gateway with routing, fallback, and FAQ caching."""
+"""LiteLLM proxy gateway with FAQ caching."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from collections.abc import Iterator
 from typing import Any, Sequence
 
 import logfire
-from langchain_litellm import ChatLiteLLMRouter
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
+from langchain_openai import ChatOpenAI
 
 from app.config import settings
 from app.evaluation.tracing import check_langsmith_tracing
@@ -20,18 +20,15 @@ from app.gateway.model_router import ModelRouter
 from app.gateway.response_cache import SQLiteResponseCache
 
 
-PRIMARY_DEPLOYMENT_ID = "rag-groq-primary"
-
-
-def get_gateway_llm() -> ChatLiteLLMRouter:
-    """Return the shared in-process LiteLLM router model."""
+def get_gateway_llm() -> ChatOpenAI:
+    """Return the shared LiteLLM proxy model."""
 
     with logfire.span("🔌 Getting gateway LLM"):
         model = gateway.router.get_llm()
 
         logfire.info(
             "🤖 Gateway LLM initialized",
-            model=model.model_name,
+            model=model.model,
         )
 
         return model
@@ -133,7 +130,7 @@ class LiteLLMGateway:
         if not isinstance(model_info, dict):
             model_info = {}
 
-        # Newer and older langchain-litellm versions expose
+        # LiteLLM and OpenAI-compatible client versions expose
         # routing metadata in different locations.
         deployment_id = (
             metadata.get("model_id")
@@ -167,42 +164,6 @@ class LiteLLMGateway:
             "metadata_keys": sorted(metadata.keys()),
         }
 
-    def _resolve_deployment_id(
-        self,
-        routing_metadata: dict[str, Any],
-    ) -> str | None:
-        """Resolve the configured deployment ID when metadata exposes a model."""
-
-        deployment_id = routing_metadata.get("deployment_id")
-
-        if deployment_id:
-            return str(deployment_id)
-
-        provider_model = routing_metadata.get("provider_model")
-
-        if not provider_model:
-            return None
-
-        # Use the configured deployment list as a fallback.
-        # This handles versions that expose the provider model
-        # but omit the configured deployment ID.
-        for deployment in self.router.get_model_list():
-            params = deployment.get("litellm_params", {})
-            configured_model = params.get("model")
-
-            if not configured_model:
-                continue
-
-            possible_names = {
-                configured_model,
-                configured_model.split("/")[-1],
-            }
-
-            if provider_model in possible_names:
-                return deployment.get("model_info", {}).get("id")
-
-        return None
-
     def invoke(
         self,
         prompt: str | Sequence[BaseMessage],
@@ -212,7 +173,7 @@ class LiteLLMGateway:
         max_tokens: int | None = None,
         temperature: float | None = None,
     ) -> AIMessage:
-        """Invoke the configured LiteLLM model router."""
+        """Invoke the configured LiteLLM proxy."""
 
         with logfire.span("🧠 LiteLLM gateway invocation"):
 
@@ -305,7 +266,7 @@ class LiteLLMGateway:
                 ),
             )
 
-            model_name = model.model_name
+            model_name = model.model
 
             logfire.info(
                 "🔀 Selecting routed LLM deployment",
@@ -364,44 +325,16 @@ class LiteLLMGateway:
 
             routing_metadata = self._get_response_metadata(result)
 
-            deployment_id = self._resolve_deployment_id(
-                routing_metadata
-            )
-
+            deployment_id = routing_metadata.get("deployment_id")
             provider_model = routing_metadata.get("provider_model")
 
-            if deployment_id:
-                fallback_used = (
-                    deployment_id != PRIMARY_DEPLOYMENT_ID
-                )
-            else:
-                fallback_used = None
-
-            if fallback_used is True:
-                logfire.warning(
-                    "🔄 RAG fallback deployment used",
-                    deployment_id=deployment_id,
-                    provider_model=provider_model,
-                    model_group=model_name,
-                )
-
-            elif fallback_used is False:
-                logfire.info(
-                    "🟢 Primary RAG deployment used",
-                    deployment_id=deployment_id,
-                    provider_model=provider_model,
-                    model_group=model_name,
-                )
-
-            else:
-                logfire.warning(
-                    "⚠️ Could not identify actual deployment",
-                    model_group=model_name,
-                    provider_model=provider_model,
-                    available_metadata_keys=(
-                        routing_metadata["metadata_keys"]
-                    ),
-                )
+            logfire.info(
+                "LiteLLM proxy response received",
+                deployment_id=deployment_id,
+                provider_model=provider_model,
+                model_group=model_name,
+                available_metadata_keys=routing_metadata["metadata_keys"],
+            )
 
             # -----------------------------------------
             # 7. Record latency and deployment details
@@ -415,7 +348,6 @@ class LiteLLMGateway:
                 model=model_name,
                 deployment_id=deployment_id,
                 provider_model=provider_model,
-                fallback_used=fallback_used,
                 latency_seconds=round(elapsed, 3),
                 response_cost=routing_metadata.get("response_cost"),
                 tool_calls=len(result.tool_calls),
@@ -451,7 +383,6 @@ class LiteLLMGateway:
                 "✅ Gateway invocation completed",
                 model=model_name,
                 deployment_id=deployment_id,
-                fallback_used=fallback_used,
             )
 
             return result
@@ -515,7 +446,7 @@ class LiteLLMGateway:
         except Exception as exc:
             logfire.error(
                 "❌ LiteLLM streaming request failed",
-                model=model.model_name,
+                model=model.model,
                 latency_seconds=round(time.perf_counter() - started_at, 3),
                 error_type=type(exc).__name__,
                 error=str(exc),
@@ -527,7 +458,7 @@ class LiteLLMGateway:
     def _cache_prompt(self, prompt: str) -> str:
         """Include the routed model alias in the cache identity."""
 
-        return f"{self.router.get_llm().model_name}\n{prompt}"
+        return f"{self.router.get_llm().model}\n{prompt}"
 
     def get_model_with_tools(
         self,
@@ -540,7 +471,7 @@ class LiteLLMGateway:
 
             logfire.info(
                 "🔧 Binding tools",
-                model=model.model_name,
+                model=model.model,
                 tool_count=len(tools),
             )
 
@@ -551,7 +482,7 @@ class LiteLLMGateway:
     def get_latency_stats(self) -> dict[str, float | None]:
         """Return the most recently recorded model latency."""
 
-        model_name = self.router.get_llm().model_name
+        model_name = self.router.get_llm().model
 
         return {
             model_name: self._latency_seconds
